@@ -1,8 +1,8 @@
 class AyzeksConverter < Formula
   desc "Convert HEIC, PDF, EPUB, Office, iWork and video files with one command"
   homepage "https://github.com/MathematicLove/homebrew-converter"
-  url "https://github.com/MathematicLove/homebrew-converter/archive/refs/tags/v1.0.0.tar.gz"
-  sha256 "f202a7e1219c336dd9514bcdff29418b94e134a58819e847509bd21a87daa8e7"
+  url "https://github.com/MathematicLove/homebrew-converter/archive/refs/tags/v1.2.0.tar.gz"
+  sha256 "33ad84559cabf7249c0b460281e53b7a43aa5215c71601e0adf6784181fe2c25"
   license "MIT"
   head "https://github.com/MathematicLove/homebrew-converter.git", branch: "main"
 

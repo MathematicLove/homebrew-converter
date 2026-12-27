@@ -57,7 +57,7 @@ else
   [[ -n "$SRC" ]] || die "unexpected archive layout"
 fi
 
-for f in bin/convert libexec/convert_core.py completions/_convert; do
+for f in bin/convert libexec/convert_core.py libexec/convlib/common.py completions/_convert; do
   [[ -f "$SRC/$f" ]] || die "$f is missing in the source"
 done
 
@@ -65,6 +65,7 @@ rm -rf "$APP"
 mkdir -p "$APP/bin" "$APP/libexec" "$APP/completions" "$BIN_DIR" || die "cannot create $APP"
 cp "$SRC/bin/convert" "$APP/bin/convert"
 cp "$SRC/libexec/convert_core.py" "$APP/libexec/convert_core.py"
+mkdir -p "$APP/libexec/convlib" && cp "$SRC"/libexec/convlib/*.py "$APP/libexec/convlib/"
 cp "$SRC/completions/_convert" "$APP/completions/_convert"
 chmod +x "$APP/bin/convert"
 

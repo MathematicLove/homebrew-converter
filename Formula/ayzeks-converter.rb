@@ -13,7 +13,7 @@ class AyzeksConverter < Formula
 
   def install
     bin.install "bin/convert"
-    libexec.install "libexec/convert_core.py"
+    libexec.install Dir["libexec/*"]
     zsh_completion.install "completions/_convert"
   end
 

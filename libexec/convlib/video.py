@@ -6,8 +6,10 @@ import subprocess
 import tempfile
 import uuid
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from fractions import Fraction
 from pathlib import Path
+from threading import Lock
 
 from .common import (ConvertError, human_size, last_line, natural_key, need_tool, place, progress,
                      progress_end, run, sips, target, warn)
@@ -17,6 +19,7 @@ VIDEO_IN = (".mp4", ".m4v", ".mov", ".qt", ".mkv", ".webm", ".avi", ".divx", ".w
             ".mxf", ".dv", ".rm", ".rmvb", ".gif")
 FRAME_IN = (".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tif", ".tiff", ".heic", ".heif")
 SIDECAR = ".convert.json"
+WORKERS = max(2, (os.cpu_count() or 4) - 1)
 FRAME_RE = re.compile(r"\d{8}\.(png|jpg)")
 HDR = ("smpte2084", "arib-std-b67")
 BT709 = ["-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709"]
@@ -94,21 +97,29 @@ def probe(src):
         "subs": [s for s in streams if s.get("codec_type") == "subtitle"],
         "duration": dur,
         "length": length,
+        "start": float((data.get("format") or {}).get("start_time") or 0),
+        "container": (data.get("format") or {}).get("format_name", "").split(",")[0],
         "rate": rate,
     }
 
 
-def ffmpeg(args, meta, label):
+def ffmpeg(args, meta, label, on_frame=None, procs=None):
     exe = need_tool("ffmpeg", "ffmpeg")
     frame = "0"
     with tempfile.TemporaryFile("w+", encoding="utf-8", errors="replace") as err:
         p = subprocess.Popen([exe, "-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-progress", "pipe:1", "-nostats", *args],
                              stdout=subprocess.PIPE, stderr=err, text=True)
+        if procs is not None:
+            procs.append(p)
         try:
             for line in p.stdout:
                 k, _, val = line.strip().partition("=")
                 if k == "frame":
                     frame = val
+                    if on_frame and val.strip().isdigit():
+                        on_frame(int(val))
+                elif on_frame:
+                    continue
                 elif k == "out_time_us" and val.lstrip("-").isdigit():
                     d = meta.get("duration") if meta else None
                     pct = f"{min(100, max(0, int(val)) / 1e4 / d):.0f}%" if d else ""
@@ -119,11 +130,88 @@ def ffmpeg(args, meta, label):
             p.wait()
             raise
         finally:
-            progress_end()
+            if not on_frame:
+                progress_end()
         if code != 0:
             err.seek(0)
             lines = [x.strip() for x in err.read().splitlines() if x.strip()]
             raise ConvertError("ffmpeg: " + (lines[-1] if lines else f"exit code {code}"))
+
+
+def in_parallel(jobs, total, label):
+    done, procs, lock = [0] * len(jobs), [], Lock()
+
+    def one(i):
+        def tick(n):
+            with lock:
+                done[i] = n
+                progress(f"{label} {min(100, 100 * sum(done) / max(total, 1)):.0f}% (frame {sum(done)})")
+        ffmpeg(jobs[i], None, label, tick, procs)
+
+    pool = ThreadPoolExecutor(WORKERS)
+    try:
+        for f in [pool.submit(one, i) for i in range(len(jobs))]:
+            f.result()
+    except BaseException:
+        pool.shutdown(wait=False, cancel_futures=True)
+        for p in procs:
+            if p.poll() is None:
+                p.kill()
+        raise
+    finally:
+        pool.shutdown(wait=True)
+        progress_end()
+
+
+def frame_times(src, meta):
+    exe = need_tool("ffprobe", "ffmpeg")
+    r = run([exe, "-v", "error", "-select_streams", str(meta["v"]["index"]), "-show_entries", "packet=pts_time,flags", "-of", "csv=p=0", str(src)], timeout=1800)
+    times = []
+    for line in r.stdout.splitlines():
+        at, _, flags = line.strip().partition(",")
+        if "D" in flags:
+            continue
+        try:
+            times.append(float(at))
+        except ValueError:
+            return []
+    times.sort()
+    return times if r.returncode == 0 and all(b - a > 1e-4 for a, b in zip(times, times[1:])) else []
+
+
+def extract_parallel(src, meta, ext, part):
+    v = meta["v"]
+    if meta["container"] not in ("mov", "matroska") or interlaced(v):
+        return 0
+    times = frame_times(src, meta)
+    count = min(WORKERS * 2, len(times) // 24)
+    if count < 2:
+        return 0
+    cuts = [len(times) * i // count for i in range(count + 1)]
+    edges = [None] + [(times[c - 1] + times[c]) / 2 - meta["start"] for c in cuts[1:-1]] + [None]
+    jobs, folders = [], []
+    for i in range(count):
+        folder = part / f"part{i:03d}"
+        folder.mkdir()
+        folders.append(folder)
+        seek = ["-ss", f"{edges[i]:.6f}"] if edges[i] is not None else []
+        stop = f"trim=end={edges[i + 1] - (edges[i] or 0):.6f}," if edges[i + 1] is not None else ""
+        jobs.append(["-threads", "1", "-filter_threads", "1", *seek, "-i", str(src), "-map", f"0:{v['index']}", "-vf", stop + frame_filters(v, ext, None),
+                     "-fps_mode", "passthrough", *frame_codec(ext), "-threads", "1", "-start_number", "0", "-f", "image2",
+                     str(folder).replace("%", "%%") + f"/%08d.{ext}"])
+    try:
+        in_parallel(jobs, len(times), "extracting")
+        if any(sum(1 for _ in os.scandir(f)) != cuts[i + 1] - cuts[i] for i, f in enumerate(folders)):
+            return 0
+        for i, f in enumerate(folders):
+            for n in range(cuts[i + 1] - cuts[i]):
+                os.rename(f / f"{n:08d}.{ext}", part / f"{cuts[i] + n:08d}.{ext}")
+        return len(times)
+    except ConvertError:
+        return 0
+    finally:
+        for f in folders:
+            shutil.rmtree(f, ignore_errors=True)
 
 
 def source_matrix(v):
@@ -160,7 +248,7 @@ def frame_filters(v, ext, fps):
 
 
 def frame_codec(ext):
-    return ["-c:v", "mjpeg", "-q:v", "2"] if ext == "jpg" else ["-c:v", "png"]
+    return ["-enc_time_base", "1:90000", *(["-c:v", "mjpeg", "-q:v", "2"] if ext == "jpg" else ["-c:v", "png", "-compression_level", "1"])]
 
 
 def check_space(src, meta, ext, fps, out_dir, td):
@@ -201,9 +289,10 @@ def video_to_frames(src, out_dir, stem, force, fps=None, ext="png"):
         check_space(src, meta, ext, fps, out_dir, td)
     part.mkdir()
     try:
-        args = ["-i", str(src), "-map", f"0:{v['index']}", "-vf", frame_filters(v, ext, fps)]
-        args += ["-fps_mode", "passthrough", *frame_codec(ext), "-start_number", "0", "-f", "image2", str(part).replace("%", "%%") + f"/%08d.{ext}"]
-        ffmpeg(args, meta, "extracting")
+        if fps or not extract_parallel(src, meta, ext, part):
+            args = ["-i", str(src), "-map", f"0:{v['index']}", "-vf", frame_filters(v, ext, fps)]
+            args += ["-fps_mode", "passthrough", *frame_codec(ext), "-start_number", "0", "-f", "image2", str(part).replace("%", "%%") + f"/%08d.{ext}"]
+            ffmpeg(args, meta, "extracting")
         n = sum(1 for x in os.scandir(part) if FRAME_RE.fullmatch(x.name))
         if not n:
             raise ConvertError("no frames could be decoded")

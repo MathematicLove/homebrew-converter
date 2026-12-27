@@ -1,6 +1,19 @@
 #compdef convert
 
 _convert() {
+  local source_file="${functions_source[_convert]:-}" stamp=""
+  if [[ -f "$source_file" ]] && zmodload -F zsh/stat b:zstat 2>/dev/null; then
+    stamp="$(zstat +mtime -- "$source_file" 2>/dev/null)"
+    if [[ -n "${_convert_stamp:-}" && -n "$stamp" && "$_convert_stamp" != "$stamp" ]]; then
+      typeset -g _convert_stamp="$stamp"
+      unfunction _convert
+      autoload -Uz _convert
+      _convert "$@"
+      return
+    fi
+    typeset -g _convert_stamp="$stamp"
+  fi
+
   local -a modes opts
   modes=(
     'heic-png:HEIC photo to PNG'
@@ -117,8 +130,28 @@ _convert() {
     if [[ "$PREFIX" == -* ]]; then
       local -a first=('-h:show help' '--help:show help' '-v:show version' '--version:show version' '--setup:reinstall dependencies')
       _describe -t options 'option' first
-    else
+    elif [[ "$PREFIX" == *-* ]]; then
       _describe -t modes 'conversion mode' modes
+    else
+      local group name ret=1
+      local -a names=("${modes[@]%%:*}") found whole parts
+      for group in 'Images:heic heif png jpg webp img' 'PDF and books:pdf epub djvu' \
+                   'Documents:word pages numbers xlsx key pptx' \
+                   'Video:mp4 mov mkv webm avi gif m4v wmv flv mpg ts mts 3gp vob ogv video' \
+                   'Frames:frames frame'; do
+        whole=() parts=()
+        for name in ${=group#*:}; do
+          found=(${(M)names:#${name}-*})
+          if (( $#found == 1 )); then
+            whole+=($found)
+          elif (( $#found )); then
+            parts+=("${name}-")
+          fi
+        done
+        (( $#parts )) && compadd -V "$group" -X "${group%%:*}" -S '' -a parts && ret=0
+        (( $#whole )) && compadd -V "$group" -X "${group%%:*}" -a whole && ret=0
+      done
+      return ret
     fi
     return
   fi

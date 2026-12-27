@@ -17,7 +17,7 @@ from convlib.common import (TTY, ConvertError, UsageError, color, info, load_fit
 
 warnings.filterwarnings("ignore")
 
-VERSION = "1.1.0"
+VERSION = "1.2.0"
 
 IMG_IN = (".png", ".jpg", ".jpeg", ".heic", ".heif", ".webp", ".tif", ".tiff", ".gif", ".bmp")
 WORD_IN = (".doc", ".docx", ".docm", ".rtf", ".odt")
@@ -58,6 +58,8 @@ MODES = {
     "frame-video": ("Video", "folder of frames (or a list of images) to MP4", video.FRAME_IN),
     "video-mp4": ("Video", "any video to MP4", video.VIDEO_IN),
     "video-gif": ("Video", "any video to animated GIF", video.VIDEO_IN),
+    "mp4-full_video": ("Video", "join several MP4 files (or a folder of them) into one video", (".mp4", ".m4v")),
+    "video-full_video": ("Video", "the same for videos of any formats, also mixed", video.VIDEO_IN),
 }
 
 VIDEO_FORMATS = {
@@ -81,10 +83,20 @@ for _k, (_n, _e) in VIDEO_FORMATS.items():
 for _k, (_n, _e) in VIDEO_FORMATS.items():
     if _k in video.VIDEO_OUT:
         MODES[f"mp4-{_k}"] = ("Video", f"MP4 to {_n}", (".mp4", ".m4v"))
+FRAME_FORMATS = {"mp4": ("MP4", (".mp4", ".m4v")), **VIDEO_FORMATS}
+for _k, (_n, _e) in FRAME_FORMATS.items():
+    MODES[f"{_k}-frames"] = ("Video to frames", f"{_n} to a folder of frames", _e)
+for _k, (_n, _e) in FRAME_FORMATS.items():
+    if _k in video.VIDEO_OUT:
+        MODES[f"frames-{_k}"] = ("Frames to video", f"folder of frames (or a list of images) to {_n}", video.FRAME_IN)
 
 PACKAGE_EXTS = (".key", ".pages", ".numbers")
 PAGE_MODES = ("pdf-png", "pdf-jpg")
-FPS_MODES = ("video-frame", "frame-video", "video-gif", "mp4-gif")
+TO_FRAMES = ("video-frame", *(m for m in MODES if m.endswith("-frames")))
+FROM_FRAMES = ("frame-video", *(m for m in MODES if m.startswith("frames-")))
+JOIN_MODES = ("mp4-full_video", "video-full_video")
+FPS_MODES = (*TO_FRAMES, *FROM_FRAMES, "video-gif", "mp4-gif")
+ALIASES = {"video-frames": "video-frame", "frames-video": "frame-video"}
 RENDER_DPI = 200
 HELP = """convert {version} - file converter for macOS
 
@@ -92,8 +104,9 @@ Usage:
   convert <mode> <file> [file ...] [options]
   convert pdf-png <file.pdf> [N] [options]
   convert img-pdf <image> [image ...] [-o name] [options]
-  convert video-frame <video> [--fps N] [--jpg]
-  convert frame-video <folder> [--fps N]
+  convert mp4-frames <video> [--fps N] [--jpg]
+  convert frames-mp4 <folder> [--fps N]
+  convert mp4-full_video <video> <video> [video ...] [-o name]
 
 Modes:
 {modes}
@@ -102,10 +115,10 @@ Options:
   -d, --dir <folder>   where to save results (default: current folder)
   -o, --output <name>  output file name, when there is a single result
   -f, --force          overwrite existing files instead of adding _1, _2 ...
-      --fps <n>        video-frame: take n frames per second instead of all
-                       frame-video: playback speed (default: as in the source video, or 30)
+      --fps <n>        video to frames: take n frames per second instead of all
+                       frames to video: playback speed (default: as in the source video, or 30)
                        video-gif, mp4-gif: frame rate of the GIF
-      --jpg            video-frame: save JPG instead of lossless PNG
+      --jpg            video to frames: save JPG instead of lossless PNG
       --ocr            pdf-epub: recognise the text of scanned pages
   -h, --help           show this help
   -v, --version        show version
@@ -128,8 +141,10 @@ Examples:
   convert key-pptx slides.key
   convert mov-mp4 screen_recording.mov
   convert mp4-gif clip.mp4 --fps 12
-  convert video-frame clip.mkv --fps 1 --jpg
-  convert frame-video clip_frames
+  convert mov-frames clip.mov
+  convert mkv-frames clip.mkv --fps 1 --jpg
+  convert frames-mp4 clip_frames
+  convert mp4-full_video part1.mp4 part2.mp4 part3.mp4 -o movie
   convert djvu-pdf textbook.djvu
 
 Engines:
@@ -175,6 +190,7 @@ def parse_args(argv):
         print(f"convert {VERSION}")
         sys.exit(0)
     mode = argv[0].lower()
+    mode = ALIASES.get(mode, mode)
     if mode not in MODES:
         close = difflib.get_close_matches(mode, MODES.keys(), n=1)
         hint = f" Did you mean: {close[0]}?" if close else ""
@@ -199,16 +215,15 @@ def parse_args(argv):
         if a == "--fps" or a.startswith("--fps="):
             value = a[6:] if "=" in a else argv[i + 1] if i + 1 < len(argv) else ""
             if mode not in FPS_MODES:
-                raise UsageError(f"--fps is only allowed for {', '.join(FPS_MODES)}")
+                raise UsageError("--fps is only allowed for video to frames, frames to video, video-gif and mp4-gif")
             extra["fps"] = video.frac(value.replace(",", "."))
             if extra["fps"] is None or extra["fps"] > 1000:
                 raise UsageError("--fps needs a positive number, for example --fps 25")
             i += 1 if "=" in a else 2
             continue
         if a in ("--jpg", "--ocr"):
-            need = "video-frame" if a == "--jpg" else "pdf-epub"
-            if mode != need:
-                raise UsageError(f"{a} is only allowed for {need}")
+            if mode not in (TO_FRAMES if a == "--jpg" else ("pdf-epub",)):
+                raise UsageError(f"{a} is only allowed for {'video to frames, for example mp4-frames' if a == '--jpg' else 'pdf-epub'}")
             extra[a[2:]] = True
             i += 1
             continue
@@ -234,8 +249,8 @@ def parse_args(argv):
     if not files:
         raise UsageError(f"no input file given for mode {mode}")
     if name is not None:
-        if mode not in ("img-pdf", "frame-video") and len(files) > 1:
-            raise UsageError("-o can only be used with a single input file (or with img-pdf and frame-video)")
+        if mode not in ("img-pdf", *FROM_FRAMES, *JOIN_MODES) and len(files) > 1:
+            raise UsageError("-o can only be used with a single input file (or when several files make one result)")
         name = Path(name).name
         for ext in (".pdf", ".png", ".jpg", ".heic", ".heif", ".txt", ".docx", ".epub", ".djvu", ".pages", ".xlsx", ".numbers", ".pptx", ".key",
                     *("." + x for x in video.VIDEO_OUT)):
@@ -270,10 +285,11 @@ def check_source(path, mode):
     if not p.exists():
         raise ConvertError("file not found")
     exts = MODES[mode][2]
-    if mode == "frame-video" and p.is_dir():
+    if mode in (*FROM_FRAMES, *JOIN_MODES) and p.is_dir():
         return p.resolve()
     if p.suffix.lower() not in exts:
-        raise ConvertError(f"mode {mode} expects {' / '.join(exts)}, got '{p.suffix or 'no extension'}'")
+        hint = ". For other formats use video-full_video" if mode == "mp4-full_video" and p.suffix.lower() in video.VIDEO_IN else ""
+        raise ConvertError(f"mode {mode} expects {' / '.join(exts)}, got '{p.suffix or 'no extension'}'{hint}")
     if p.is_dir() and p.suffix.lower() not in PACKAGE_EXTS:
         raise ConvertError("this is a folder, not a file")
     if not os.access(p, os.R_OK):
@@ -648,12 +664,27 @@ def convert_movie(mode, src, out_dir, stem, force, fps):
     return f"{show(dst)} ({how})"
 
 
-def convert_frames(srcs, out_dir, stem, force, fps):
+def convert_frames(mode, srcs, out_dir, stem, force, fps):
     files = []
     for s in srcs:
         files += video.list_frames(s) if s.is_dir() else [s]
-    dst, n, rate, known = video.frames_to_video(files, out_dir, stem, force, fps)
+    fmt = "mp4" if mode == "frame-video" else mode.split("-")[1]
+    dst, n, rate, known = video.frames_to_video(files, out_dir, stem, force, fps, fmt)
     return f"{show(dst)} ({n} frames, {video.fmt_rate(rate)} fps{'' if known else ', change it with --fps'})"
+
+
+def join_movies(mode, srcs, out_dir, stem, force):
+    files = []
+    for s in srcs:
+        files += [p.resolve() for p in video.list_videos(s, MODES[mode][2])] if s.is_dir() else [s]
+    if len(files) > 2 and all(p.parent == files[0].parent for p in files) and [p.name for p in files] == sorted(p.name for p in files):
+        files.sort(key=video.natural_key)
+    for i, p in enumerate(files, 1):
+        info(f"  {i}. {show(p)}")
+    dst, length, how = video.join_videos(files, out_dir, stem, force)
+    length = round(length)
+    clock = f"{length // 3600}:{length // 60 % 60:02d}:{length % 60:02d}" if length >= 3600 else f"{length // 60}:{length % 60:02d}"
+    return f"{show(dst)} ({len(files)} videos, {clock}, {how})"
 
 
 def convert_one(mode, src, out_dir, stem, pages, force, extra):
@@ -676,11 +707,11 @@ def convert_one(mode, src, out_dir, stem, pages, force, extra):
         return f"{show(dst)} ({note})"
     if mode == "pdf-word":
         return pdf_to_word(src, out_dir, stem, force)
-    if mode == "video-frame":
+    if mode in TO_FRAMES:
         folder, n, rate = video.video_to_frames(src, out_dir, stem, force, extra["fps"], "jpg" if extra["jpg"] else "png")
         return f"{show(folder)}/ ({n} frames" + (f", {video.fmt_rate(rate)} fps)" if rate else ")")
-    if mode == "frame-video":
-        return convert_frames([src], out_dir, stem, force, extra["fps"])
+    if mode in FROM_FRAMES:
+        return convert_frames(mode, [src], out_dir, stem, force, extra["fps"])
     if MODES[mode][0] == "Video":
         return convert_movie(mode, src, out_dir, stem, force, extra["fps"])
     if mode == "word-pdf":
@@ -715,7 +746,7 @@ def main(argv):
         print(color("Error: ", "31") + str(e), file=sys.stderr)
         print("Help: convert -h", file=sys.stderr)
         return 2
-    joint = mode == "img-pdf" or mode == "frame-video" and any(not Path(f).expanduser().is_dir() for f in files)
+    joint = mode in ("img-pdf", *JOIN_MODES) or mode in FROM_FRAMES and any(not Path(f).expanduser().is_dir() for f in files)
     if joint:
         srcs, bad = [], 0
         for f in files:
@@ -724,13 +755,15 @@ def main(argv):
             except ConvertError as e:
                 fail(f, e)
                 bad += 1
-        if not srcs:
+        if not srcs or bad and mode in JOIN_MODES:
             return 1
-        stem = name or (srcs[0].stem if len(srcs) == 1 else f"{srcs[0].stem}_combined")
+        stem = name or ("full_video" if mode in JOIN_MODES else srcs[0].stem if len(srcs) == 1 else f"{srcs[0].stem}_combined")
         try:
-            info(f"{len(srcs)} image(s) -> {mode.split('-')[1]} ...")
-            if mode == "frame-video":
-                res = convert_frames(srcs, out, stem, force, extra["fps"])
+            info(f"{mode.split('-')[0]} -> full_video ..." if mode in JOIN_MODES else f"{len(srcs)} image(s) -> {mode.split('-')[1]} ...")
+            if mode in JOIN_MODES:
+                res = join_movies(mode, srcs, out, stem, force)
+            elif mode in FROM_FRAMES:
+                res = convert_frames(mode, srcs, out, stem, force, extra["fps"])
             else:
                 dst, n = images_to_pdf(srcs, out, stem, force)
                 res = f"{show(dst)} ({n} pages)"
@@ -749,7 +782,7 @@ def main(argv):
         try:
             src = check_source(f, mode)
             info(f"{prefix}{show(src)} -> {mode.split('-')[1]} ...")
-            res = convert_one(mode, src, out, name or (src.name if src.is_dir() and mode == "frame-video" else src.stem), pages, force, extra)
+            res = convert_one(mode, src, out, name or (src.name if src.is_dir() and mode in FROM_FRAMES else src.stem), pages, force, extra)
             info(color("  done: ", "32") + (res if isinstance(res, str) else show(res)))
             ok += 1
         except ConvertError as e:

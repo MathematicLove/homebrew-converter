@@ -4,8 +4,10 @@ _convert() {
   local -a modes opts
   modes=(
     'heic-png:HEIC photo to PNG'
+    'heif-png:HEIF photo to PNG'
     'heic-jpg:HEIC photo to JPG'
     'png-heic:PNG to HEIC'
+    'png-heif:PNG to HEIF (smaller files)'
     'jpg-heic:JPG to HEIC'
     'png-jpg:PNG to JPG'
     'jpg-png:JPG to PNG'
@@ -16,8 +18,10 @@ _convert() {
     'pdf-jpg:PDF pages to JPG folder [N pages]'
     'pdf-txt:PDF to plain text'
     'pdf-word:PDF to editable DOCX'
-    'pdf-epub:PDF to reflowable EPUB'
-    'epub-pdf:EPUB book to PDF'
+    'pdf-epub:PDF to reflowable EPUB - chapters, code, tables, formulas, footnotes'
+    'pdf-djvu:PDF to compact DjVu with text layer and bookmarks'
+    'epub-pdf:EPUB book to PDF with bookmarks and working links'
+    'djvu-pdf:DjVu to PDF with text layer and bookmarks'
     'word-pdf:Word document to PDF'
     'word-pages:Word document to Pages'
     'pages-pdf:Pages document to PDF'
@@ -29,7 +33,36 @@ _convert() {
     'key-pptx:Keynote to PowerPoint'
     'pptx-key:PowerPoint to Keynote'
     'pptx-pdf:PowerPoint to PDF'
-    'mov-mp4:MOV video to MP4'
+    'video-frame:any video to a folder of frames 00000000.png, 00000001.png ...'
+    'frame-video:folder of frames (or a list of images) to MP4'
+    'video-mp4:any video to MP4'
+    'video-gif:any video to animated GIF'
+    'mov-mp4:MOV to MP4'
+    'm4v-mp4:M4V to MP4'
+    'mkv-mp4:MKV to MP4'
+    'webm-mp4:WebM to MP4'
+    'avi-mp4:AVI to MP4'
+    'wmv-mp4:WMV to MP4'
+    'flv-mp4:FLV to MP4'
+    'mpg-mp4:MPEG to MP4'
+    'ts-mp4:MPEG-TS to MP4'
+    'mts-mp4:AVCHD camera MTS to MP4'
+    '3gp-mp4:3GP to MP4'
+    'vob-mp4:DVD VOB to MP4'
+    'ogv-mp4:OGV to MP4'
+    'gif-mp4:animated GIF to MP4'
+    'mp4-mov:MP4 to MOV'
+    'mp4-m4v:MP4 to M4V'
+    'mp4-mkv:MP4 to MKV'
+    'mp4-webm:MP4 to WebM'
+    'mp4-avi:MP4 to AVI'
+    'mp4-wmv:MP4 to WMV'
+    'mp4-flv:MP4 to FLV'
+    'mp4-mpg:MP4 to MPEG'
+    'mp4-ts:MP4 to MPEG-TS'
+    'mp4-mts:MP4 to AVCHD camera MTS'
+    'mp4-3gp:MP4 to 3GP'
+    'mp4-gif:MP4 to animated GIF'
   )
   opts=(
     '-d:folder to save results'
@@ -41,6 +74,12 @@ _convert() {
     '-h:show help'
     '--help:show help'
   )
+  case "${words[2]}" in
+    video-frame) opts+=('--fps:frames per second to take' '--jpg:save JPG instead of PNG') ;;
+    frame-video) opts+=('--fps:playback speed') ;;
+    video-gif|mp4-gif) opts+=('--fps:frame rate of the GIF') ;;
+    pdf-epub) opts+=('--ocr:recognise scanned pages') ;;
+  esac
 
   if (( CURRENT == 2 )); then
     if [[ "$PREFIX" == -* ]]; then
@@ -54,20 +93,37 @@ _convert() {
 
   local mode="${words[2]}" prev="${words[CURRENT-1]}" pat
   case "$mode" in
-    heic-*) pat='*.(#i)(heic|heif)' ;;
+    heic-*|heif-*) pat='*.(#i)(heic|heif)' ;;
     png-*) pat='*.(#i)png' ;;
     jpg-*) pat='*.(#i)(jpg|jpeg)' ;;
     webp-*) pat='*.(#i)webp' ;;
     img-*) pat='*.(#i)(png|jpg|jpeg|heic|heif|webp|tif|tiff|gif|bmp)' ;;
     pdf-*) pat='*.(#i)pdf' ;;
     epub-*) pat='*.(#i)epub' ;;
+    djvu-*) pat='*.(#i)(djvu|djv)' ;;
     word-*) pat='*.(#i)(doc|docx|docm|rtf|odt)' ;;
     pages-*) pat='*.(#i)pages' ;;
     numbers-*) pat='*.(#i)numbers' ;;
     xlsx-*) pat='*.(#i)(xlsx|xls|csv)' ;;
     key-*) pat='*.(#i)key' ;;
     pptx-*) pat='*.(#i)(ppt|pptx|pptm)' ;;
-    mov-*) pat='*.(#i)(mov|m4v|mp4)' ;;
+    video-*) pat='*.(#i)(mp4|m4v|mov|qt|mkv|webm|avi|divx|wmv|asf|flv|f4v|mpg|mpeg|m2v|vob|ts|mts|m2ts|3gp|3g2|ogv|ogm|mxf|dv|rm|rmvb|gif)' ;;
+    frame-*) pat='*.(#i)(png|jpg|jpeg|webp|bmp|tif|tiff|heic|heif)' ;;
+    mp4-*) pat='*.(#i)(mp4|m4v)' ;;
+    mov-*) pat='*.(#i)(mov|qt|m4v|mp4)' ;;
+    m4v-*) pat='*.(#i)(m4v|mp4)' ;;
+    mkv-*) pat='*.(#i)(mkv)' ;;
+    webm-*) pat='*.(#i)(webm)' ;;
+    avi-*) pat='*.(#i)(avi|divx)' ;;
+    wmv-*) pat='*.(#i)(wmv|asf)' ;;
+    flv-*) pat='*.(#i)(flv|f4v)' ;;
+    mpg-*) pat='*.(#i)(mpg|mpeg|m2v)' ;;
+    ts-*) pat='*.(#i)(ts|m2ts|mts)' ;;
+    mts-*) pat='*.(#i)(mts|m2ts|ts)' ;;
+    3gp-*) pat='*.(#i)(3gp|3g2)' ;;
+    vob-*) pat='*.(#i)(vob)' ;;
+    ogv-*) pat='*.(#i)(ogv|ogm)' ;;
+    gif-*) pat='*.(#i)(gif)' ;;
     *) pat='*' ;;
   esac
 
@@ -78,6 +134,11 @@ _convert() {
 
   if [[ "$prev" == (-o|--output) ]]; then
     _message 'output file name'
+    return
+  fi
+
+  if [[ "$prev" == --fps ]]; then
+    _message 'frames per second, for example 25'
     return
   fi
 

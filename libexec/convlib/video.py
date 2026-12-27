@@ -32,6 +32,7 @@ COPY = {
     "wmv": (("wmv1", "wmv2", "wmv3", "vc1"), ("wmav1", "wmav2", "wmapro")),
     "flv": (("h264",), ("aac", "mp3")),
     "mpg": (("mpeg1video", "mpeg2video"), ("mp2", "ac3")),
+    "vob": (("mpeg2video",), ("mp2", "ac3")),
     "ts": (("h264", "hevc", "mpeg2video"), ("aac", "mp3", "mp2", "ac3", "eac3")),
     "mts": (("h264",), ("ac3",)),
     "3gp": (("h264",), ("aac",)),
@@ -41,13 +42,17 @@ AUDIO = {
     "avi": ["-c:a", "libmp3lame", "-b:a", "192k", "-ac", "2"],
     "wmv": ["-c:a", "wmav2", "-b:a", "192k", "-ac", "2"],
     "mpg": ["-c:a", "mp2", "-b:a", "256k", "-ac", "2", "-ar", "48000"],
+    "vob": ["-c:a", "ac3", "-b:a", "384k", "-ar", "48000"],
     "mts": ["-c:a", "ac3", "-b:a", "384k", "-ar", "48000"],
 }
 MUXER = {"mp4": "mp4", "m4v": "mp4", "mov": "mov", "mkv": "matroska", "webm": "webm", "avi": "avi", "wmv": "asf",
-         "flv": "flv", "mpg": "mpeg", "ts": "mpegts", "mts": "mpegts", "3gp": "3gp", "gif": "gif"}
+         "flv": "flv", "mpg": "mpeg", "vob": "vob", "ts": "mpegts", "mts": "mpegts", "3gp": "3gp", "gif": "gif"}
 VIDEO_OUT = tuple(MUXER)
 MPEG_RATES = [Fraction(24000, 1001), Fraction(24), Fraction(25), Fraction(30000, 1001), Fraction(30),
               Fraction(50), Fraction(60000, 1001), Fraction(60)]
+RATES = MPEG_RATES + [Fraction(10), Fraction(12), Fraction(15), Fraction(20), Fraction(48), Fraction(100), Fraction(120000, 1001),
+                      Fraction(120), Fraction(240000, 1001), Fraction(240)]
+SD_FORMATS = ("avi", "wmv", "mpg", "vob")
 TEXT_SUBS = ("subrip", "ass", "ssa", "webvtt", "mov_text", "text")
 
 
@@ -61,7 +66,7 @@ def frac(text):
 
 def probe(src):
     exe = need_tool("ffprobe", "ffmpeg")
-    r = run([exe, "-v", "error", "-show_streams", "-show_format", "-of", "json", "--", str(src)], timeout=120)
+    r = run([exe, "-v", "error", "-show_streams", "-show_format", "-show_data_hash", "md5", "-of", "json", "--", str(src)], timeout=120)
     try:
         data = json.loads(r.stdout)
     except ValueError:
@@ -76,6 +81,10 @@ def probe(src):
         dur = float(dur)
     except (TypeError, ValueError):
         dur = None
+    try:
+        length = max(float((data.get("format") or {}).get("duration")), dur or 0)
+    except (TypeError, ValueError):
+        length = dur
     rate = frac(v.get("avg_frame_rate")) or frac(v.get("r_frame_rate"))
     if rate and rate > 480:
         rate = None
@@ -84,6 +93,7 @@ def probe(src):
         "audio": [s for s in streams if s.get("codec_type") == "audio" and s.get("codec_name")],
         "subs": [s for s in streams if s.get("codec_type") == "subtitle"],
         "duration": dur,
+        "length": length,
         "rate": rate,
     }
 
@@ -198,7 +208,7 @@ def video_to_frames(src, out_dir, stem, force, fps=None, ext="png"):
         if not n:
             raise ConvertError("no frames could be decoded")
         rate = fps or meta["rate"]
-        if not fps and meta["duration"] and n > 1 and (not rate or abs(n / meta["duration"] / float(rate) - 1) > 0.02):
+        if not fps and meta["duration"] and n > 1 and (not rate or abs(n - meta["duration"] * float(rate)) > max(3, 0.02 * n)):
             rate = Fraction(n / meta["duration"]).limit_denominator(1001)
         if rate:
             (part / SIDECAR).write_text(json.dumps({"fps": str(rate), "frames": n, "source": src.name}, ensure_ascii=False) + "\n", encoding="utf-8")
@@ -225,15 +235,16 @@ def list_frames(folder):
     return sorted(files, key=natural_key)
 
 
-def frames_to_video(files, out_dir, stem, force, fps=None):
-    if fps is None:
-        try:
-            fps = frac(json.loads((files[0].parent / SIDECAR).read_text(encoding="utf-8")).get("fps"))
-        except (OSError, ValueError, AttributeError):
-            fps = None
+def frames_to_video(files, out_dir, stem, force, fps=None, fmt="mp4"):
+    note = {}
+    try:
+        note = json.loads((files[0].parent / SIDECAR).read_text(encoding="utf-8"))
+        fps = fps or frac(note.get("fps"))
+    except (OSError, ValueError, AttributeError):
+        note = {}
     known = fps is not None
     fps = fps or Fraction(30)
-    dst = target(out_dir, stem, ".mp4", force)
+    dst = target(out_dir, stem, "." + fmt, force)
     with tempfile.TemporaryDirectory() as td:
         seq = Path(td) / "seq"
         seq.mkdir()
@@ -251,15 +262,28 @@ def frames_to_video(files, out_dir, stem, force, fps=None):
         pattern = str(seq).replace("%", "%%") + f"/%08d{ext}"
         first = probe(seq / f"{0:08d}{ext}")["v"]
         w, h = int(first["width"]), int(first["height"])
+        tmp = Path(td) / f"out.{fmt}"
+        source = ["-framerate", str(fps), "-start_number", "0", "-i", pattern]
+        meta = {"duration": len(files) / float(fps)}
+        fit = "force_original_aspect_ratio=decrease:force_divisible_by=1:flags=lanczos+accurate_rnd+full_chroma_int"
+        if fmt == "gif":
+            if w > 640 and not str(note.get("source", "")).lower().endswith(".gif"):
+                w, h = 640, max(1, round(h * 640 / w))
+            chain = f"[0:v]scale={w}:{h}:{fit},format=rgba,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:color=black@0,setsar=1"
+            if fps > 50:
+                chain += ",fps=50"
+            ffmpeg([*source, "-filter_complex", chain + ",split[a][b];[a]palettegen=reserve_transparent=1[p];"
+                    "[b][p]paletteuse=dither=sierra2_4a:diff_mode=rectangle:alpha_threshold=128[o]",
+                    "-map", "[o]", "-loop", "0", "-f", "gif", str(tmp)], meta, "encoding")
+            return place(tmp, dst), len(files), fps, known
         w, h = w + w % 2, h + h % 2
-        vf = (f"scale={w}:{h}:force_original_aspect_ratio=decrease:force_divisible_by=1:flags=lanczos+accurate_rnd+full_chroma_int,"
-              f"pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1,scale=out_color_matrix=bt709:out_range=tv,format=yuv420p")
-        tmp = Path(td) / "out.mp4"
-        codec = ["-c:v", "libx264", "-preset", "medium", "-crf", "16"]
-        if max(w, h) > 4096:
-            codec = ["-c:v", "libx265", "-preset", "medium", "-crf", "18", "-tag:v", "hvc1", "-x265-params", "log-level=error"]
-        ffmpeg(["-framerate", str(fps), "-start_number", "0", "-i", pattern, "-vf", vf, *codec, *BT709,
-                "-movflags", "+faststart", str(tmp)], {"duration": len(files) / float(fps)}, "encoding")
+        matrix = "bt601" if fmt in SD_FORMATS and h < 720 else "bt709"
+        vf = (f"scale={w}:{h}:{fit},pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1,"
+              f"scale=out_color_matrix={matrix}:out_range=tv,format=yuv420p")
+        codec = codec_args(fmt, fps, 16)
+        if max(w, h) > 4096 and fmt in ("mp4", "m4v", "mov", "mkv"):
+            codec = ["-c:v", "libx265", "-preset", "medium", "-crf", "18", "-tag:v", "hvc1", "-x265-params", "log-level=error", *BT709]
+        ffmpeg([*source, "-vf", vf, *codec, *mux_args(fmt), str(tmp)], meta, "encoding")
         place(tmp, dst)
     return dst, len(files), fps, known
 
@@ -282,6 +306,35 @@ def can_copy_video(v, fmt):
     return True
 
 
+def codec_args(fmt, rate, crf=18):
+    if fmt == "webm":
+        return ["-c:v", "libvpx-vp9", "-crf", "30", "-b:v", "0", "-row-mt", "1", "-deadline", "good", "-cpu-used", "4", *BT709]
+    if fmt == "avi":
+        return ["-c:v", "mpeg4", "-vtag", "XVID", "-q:v", "3", "-bf", "0"]
+    if fmt == "wmv":
+        return ["-c:v", "wmv2", "-q:v", "3"]
+    if fmt in ("mpg", "vob"):
+        r = min(MPEG_RATES, key=lambda x: abs(float(x) - float(rate or 25)))
+        return ["-c:v", "mpeg2video", "-q:v", "3", "-r", str(r), "-maxrate", "40M", "-bufsize", "8M"]
+    args = ["-c:v", "libx264", "-preset", "medium", "-crf", str(crf), *BT709]
+    if fmt == "mts":
+        args += ["-g", "48", "-bf", "2"]
+    if fmt == "3gp":
+        args += ["-profile:v", "main"]
+    return args
+
+
+def mux_args(fmt, copied=False):
+    mux = ["-f", MUXER[fmt]]
+    if fmt in ("mp4", "m4v", "mov", "3gp"):
+        mux += ["-movflags", "+faststart"]
+    if fmt == "mts":
+        mux += ["-mpegts_m2ts_mode", "1"]
+    if fmt == "mpg" and not copied:
+        mux += ["-muxrate", "0"]
+    return mux
+
+
 def video_encode_args(v, fmt, rate):
     chain = ["bwdif=mode=send_frame:deint=interlaced"] if interlaced(v) else []
     chain += sdr(v)
@@ -289,26 +342,11 @@ def video_encode_args(v, fmt, rate):
     w, h = int(v.get("width") or 0), int(v.get("height") or 0)
     if v.get("codec_name") == "gif":
         chain.append("format=rgba,premultiply=inplace=1,geq=r='r(X,Y)+255-alpha(X,Y)':g='g(X,Y)+255-alpha(X,Y)':b='b(X,Y)+255-alpha(X,Y)':a=255")
-    out = "bt601" if fmt in ("avi", "wmv", "mpg") and h < 720 else "bt709"
+    out = "bt601" if fmt in SD_FORMATS and h < 720 else "bt709"
     chain.append(f"scale=trunc((iw+1)/2)*2:trunc((ih+1)/2)*2:{src}out_color_matrix={out}:out_range=tv:flags=bicubic+accurate_rnd,setsar=sar" if w % 2 or h % 2
                  else f"scale={src}out_color_matrix={out}:out_range=tv")
     chain.append("format=yuv420p")
-    args = ["-vf", ",".join(chain)]
-    if fmt == "webm":
-        return args + ["-c:v", "libvpx-vp9", "-crf", "30", "-b:v", "0", "-row-mt", "1", "-deadline", "good", "-cpu-used", "4", *BT709]
-    if fmt == "avi":
-        return args + ["-c:v", "mpeg4", "-vtag", "XVID", "-q:v", "3", "-bf", "0"]
-    if fmt == "wmv":
-        return args + ["-c:v", "wmv2", "-q:v", "3"]
-    if fmt == "mpg":
-        r = min(MPEG_RATES, key=lambda x: abs(float(x) - float(rate or 25)))
-        return args + ["-c:v", "mpeg2video", "-q:v", "3", "-r", str(r), "-maxrate", "40M", "-bufsize", "8M"]
-    args += ["-c:v", "libx264", "-preset", "medium", "-crf", "18", *BT709]
-    if fmt == "mts":
-        args += ["-g", "48", "-bf", "2"]
-    if fmt == "3gp":
-        args += ["-profile:v", "main"]
-    return args
+    return ["-vf", ",".join(chain), *codec_args(fmt, rate)]
 
 
 def to_gif(src, meta, tmp, fps):
@@ -379,12 +417,138 @@ def encode_video(src, meta, tmp, fmt, copy_v, fps):
         video += ["-r", str(fps)]
     if fmt in ("mp4", "m4v", "mov") and copy_v and v.get("codec_name") == "hevc":
         video += ["-tag:v", "hvc1"]
-    mux = ["-f", MUXER[fmt]]
-    if fmt in ("mp4", "m4v", "mov", "3gp"):
-        mux += ["-movflags", "+faststart"]
-    if fmt == "mts":
-        mux += ["-mpegts_m2ts_mode", "1"]
-    if fmt == "mpg" and not copy_v:
-        mux += ["-muxrate", "0"]
     ffmpeg(["-fflags", "+genpts", "-i", str(src), *maps, *video, *audio, *subs, "-map_metadata", "0", "-max_muxing_queue_size", "4096",
-            *mux, str(tmp)], meta, "copying" if copy_v else "encoding")
+            *mux_args(fmt, copy_v), str(tmp)], meta, "copying" if copy_v else "encoding")
+
+
+def rotation(v):
+    for s in v.get("side_data_list") or []:
+        if s.get("rotation") is not None:
+            return int(float(s["rotation"])) % 360
+    return 0
+
+
+def shown_size(v):
+    w, h = int(v.get("width") or 0), int(v.get("height") or 0)
+    sar = frac((v.get("sample_aspect_ratio") or "1:1").replace(":", "/")) or Fraction(1)
+    w = round(w * sar)
+    if rotation(v) % 180 == 90:
+        w, h = h, w
+    return w + w % 2, h + h % 2
+
+
+def exact_rate(rate):
+    if not rate:
+        return Fraction(30)
+    near = min(RATES, key=lambda r: abs(float(r) / float(rate) - 1))
+    return near if abs(float(near) / float(rate) - 1) < 0.004 else rate.limit_denominator(1001)
+
+
+def stream_key(meta):
+    v = meta["v"]
+    video = tuple(v.get(k) for k in ("index", "codec_name", "width", "height", "pix_fmt", "time_base", "sample_aspect_ratio", "color_transfer",
+                                     "color_primaries", "field_order", "extradata_hash"))
+    audio = tuple(tuple(a.get(k) for k in ("index", "codec_name", "sample_rate", "channels", "time_base", "extradata_hash")) for a in meta["audio"])
+    return video, rotation(v), audio
+
+
+def join_list(td, paths):
+    names = []
+    for i, p in enumerate(paths):
+        link = td / f"part{i:05d}{p.suffix.lower()}"
+        if p != link:
+            link.symlink_to(p)
+        names.append(f"file '{link.name}'")
+    text = td / "list.txt"
+    text.write_text("\n".join(names) + "\n", encoding="utf-8")
+    return ["-f", "concat", "-safe", "0", "-i", str(text)]
+
+
+def join_copy(files, metas, td, tmp, total):
+    v = metas[0]["v"]
+    maps = ["-map", f"0:{v['index']}"]
+    for a in metas[0]["audio"]:
+        maps += ["-map", f"0:{a['index']}"]
+    tag = ["-tag:v", "hvc1"] if v.get("codec_name") == "hevc" else []
+    ffmpeg([*join_list(td, files), *maps, "-c", "copy", *tag, "-max_muxing_queue_size", "4096", *mux_args("mp4", True), str(tmp)],
+           {"duration": total}, "joining")
+    done = probe(tmp)
+    count = [str(m["v"].get("nb_frames", "")) for m in metas]
+    if all(c.isdigit() for c in count) and int(done["v"].get("nb_frames") or 0) != sum(map(int, count)):
+        raise ConvertError("frames were lost")
+    if abs((done["length"] or 0) - total) > 0.5 + total * 0.005 or rotation(done["v"]) != rotation(v):
+        raise ConvertError("the streams do not match")
+
+
+def join_encode(files, metas, td, tmp, total):
+    sizes = [shown_size(m["v"]) for m in metas]
+    w, h = max(sizes, key=lambda s: s[0] * s[1])
+    rates = [exact_rate(m["rate"]) for m in metas]
+    rate = rates[0] if len(set(rates)) == 1 else min(max(rates), Fraction(60))
+    sound = any(m["audio"] for m in metas)
+    wide = sound and all(int(m["audio"][0].get("channels") or 2) >= 6 for m in metas if m["audio"])
+    layout = "5.1" if wide else "stereo"
+    parts = []
+    for i, (src, m) in enumerate(zip(files, metas)):
+        v = m["v"]
+        chain = ["bwdif=mode=send_frame:deint=interlaced"] if interlaced(v) else []
+        chain += sdr(v)
+        matrix = "" if v.get("color_transfer") in HDR else source_matrix(v)
+        chain += [f"scale=w='trunc(iw*sar/2+0.5)*2':h=ih:{matrix}flags=lanczos+accurate_rnd,setsar=1",
+                  f"scale={w}:{h}:force_original_aspect_ratio=decrease:force_divisible_by=2:out_color_matrix=bt709:out_range=tv:flags=lanczos+accurate_rnd",
+                  f"format=yuv420p,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=fps={rate}:start_time=0"]
+        args = ["-i", str(src)]
+        graph = f"[0:{v['index']}]" + ",".join(chain) + "[v]"
+        maps = ["-map", "[v]"]
+        if sound:
+            end = f"apad,atrim=end={m['length']:.6f}" if m["length"] else "anull"
+            if m["audio"]:
+                graph += f";[0:{m['audio'][0]['index']}]aresample=48000:async=1:min_hard_comp=0.02:first_pts=0,aformat=sample_fmts=s16:channel_layouts={layout},{end}[a]"
+            else:
+                graph += f";anullsrc=r=48000:cl={layout},aformat=sample_fmts=s16,atrim=end={m['length'] or 0.1:.6f}[a]"
+            maps += ["-map", "[a]", "-c:a", "pcm_s16le"]
+        part = td / f"part{i:05d}.mov"
+        ffmpeg([*args, "-filter_complex", graph, *maps, *codec_args("mp4", rate), "-video_track_timescale", str(rate.numerator if rate.numerator > 1000 else rate.numerator * 1000),
+                "-f", "mov", str(part)], m, f"video {i + 1}/{len(files)}")
+        parts.append(part)
+    audio = ["-map", "0:a", "-c:a", "aac", "-b:a", "384k" if wide else "192k"] if sound else []
+    ffmpeg([*join_list(td, parts), "-map", "0:v", "-c:v", "copy", *audio, *mux_args("mp4"), str(tmp)], {"duration": total}, "joining")
+    return f"{w}x{h}, {fmt_rate(rate)} fps"
+
+
+def list_videos(folder, exts):
+    files = [p for p in folder.iterdir() if p.is_file() and not p.name.startswith(".") and p.suffix.lower() in exts]
+    if not files:
+        raise ConvertError("no videos found in the folder")
+    return sorted(files, key=natural_key)
+
+
+def join_videos(files, out_dir, stem, force):
+    if len(files) < 2:
+        raise ConvertError("at least two videos are needed")
+    metas = []
+    for p in files:
+        try:
+            metas.append(probe(p))
+        except ConvertError as e:
+            raise ConvertError(f"{p.name}: {e}")
+    if any(m["subs"] for m in metas):
+        warn("subtitles are not kept when videos are joined")
+    dst = target(out_dir, stem, ".mp4", force)
+    if any(dst.resolve() == p for p in files):
+        dst = target(out_dir, stem, ".mp4", False)
+    total = sum(m["length"] or 0 for m in metas)
+    first = metas[0]
+    same = all(stream_key(m) == stream_key(first) for m in metas) and all(m["length"] for m in metas)
+    same = same and can_copy_video(first["v"], "mp4") and all(a.get("codec_name") in MP4_AUDIO for a in first["audio"])
+    with tempfile.TemporaryDirectory(dir=out_dir, prefix=".convert_") as td:
+        if same:
+            work = Path(td) / "copy"
+            work.mkdir()
+            try:
+                join_copy(files, metas, work, work / "out.mp4", total)
+                return place(work / "out.mp4", dst), total, "video copied without quality loss"
+            except ConvertError:
+                shutil.rmtree(work, ignore_errors=True)
+        note = join_encode(files, metas, Path(td), Path(td) / "out.mp4", total)
+        return place(Path(td) / "out.mp4", dst), total, f"encoded, {note}"

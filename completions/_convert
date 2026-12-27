@@ -37,6 +37,8 @@ _convert() {
     'frame-video:folder of frames (or a list of images) to MP4'
     'video-mp4:any video to MP4'
     'video-gif:any video to animated GIF'
+    'mp4-full_video:join several MP4 files (or a folder of them) into one video'
+    'video-full_video:the same for videos of any formats, also mixed'
     'mov-mp4:MOV to MP4'
     'm4v-mp4:M4V to MP4'
     'mkv-mp4:MKV to MP4'
@@ -62,7 +64,37 @@ _convert() {
     'mp4-ts:MP4 to MPEG-TS'
     'mp4-mts:MP4 to AVCHD camera MTS'
     'mp4-3gp:MP4 to 3GP'
+    'mp4-vob:MP4 to DVD VOB'
     'mp4-gif:MP4 to animated GIF'
+    'mp4-frames:MP4 to a folder of frames'
+    'mov-frames:MOV to a folder of frames'
+    'm4v-frames:M4V to a folder of frames'
+    'mkv-frames:MKV to a folder of frames'
+    'webm-frames:WebM to a folder of frames'
+    'avi-frames:AVI to a folder of frames'
+    'wmv-frames:WMV to a folder of frames'
+    'flv-frames:FLV to a folder of frames'
+    'mpg-frames:MPEG to a folder of frames'
+    'ts-frames:MPEG-TS to a folder of frames'
+    'mts-frames:AVCHD camera MTS to a folder of frames'
+    '3gp-frames:3GP to a folder of frames'
+    'vob-frames:DVD VOB to a folder of frames'
+    'ogv-frames:OGV to a folder of frames'
+    'gif-frames:animated GIF to a folder of frames'
+    'frames-mp4:folder of frames (or a list of images) to MP4'
+    'frames-mov:folder of frames (or a list of images) to MOV'
+    'frames-m4v:folder of frames (or a list of images) to M4V'
+    'frames-mkv:folder of frames (or a list of images) to MKV'
+    'frames-webm:folder of frames (or a list of images) to WebM'
+    'frames-avi:folder of frames (or a list of images) to AVI'
+    'frames-wmv:folder of frames (or a list of images) to WMV'
+    'frames-flv:folder of frames (or a list of images) to FLV'
+    'frames-mpg:folder of frames (or a list of images) to MPEG'
+    'frames-ts:folder of frames (or a list of images) to MPEG-TS'
+    'frames-mts:folder of frames (or a list of images) to AVCHD camera MTS'
+    'frames-3gp:folder of frames (or a list of images) to 3GP'
+    'frames-vob:folder of frames (or a list of images) to DVD VOB'
+    'frames-gif:folder of frames (or a list of images) to animated GIF'
   )
   opts=(
     '-d:folder to save results'
@@ -75,8 +107,8 @@ _convert() {
     '--help:show help'
   )
   case "${words[2]}" in
-    video-frame) opts+=('--fps:frames per second to take' '--jpg:save JPG instead of PNG') ;;
-    frame-video) opts+=('--fps:playback speed') ;;
+    video-frame|*-frames) opts+=('--fps:frames per second to take' '--jpg:save JPG instead of PNG') ;;
+    frame-video|frames-*) opts+=('--fps:playback speed') ;;
     video-gif|mp4-gif) opts+=('--fps:frame rate of the GIF') ;;
     pdf-epub) opts+=('--ocr:recognise scanned pages') ;;
   esac
@@ -108,7 +140,7 @@ _convert() {
     key-*) pat='*.(#i)key' ;;
     pptx-*) pat='*.(#i)(ppt|pptx|pptm)' ;;
     video-*) pat='*.(#i)(mp4|m4v|mov|qt|mkv|webm|avi|divx|wmv|asf|flv|f4v|mpg|mpeg|m2v|vob|ts|mts|m2ts|3gp|3g2|ogv|ogm|mxf|dv|rm|rmvb|gif)' ;;
-    frame-*) pat='*.(#i)(png|jpg|jpeg|webp|bmp|tif|tiff|heic|heif)' ;;
+    frame-*|frames-*) pat='*.(#i)(png|jpg|jpeg|webp|bmp|tif|tiff|heic|heif)' ;;
     mp4-*) pat='*.(#i)(mp4|m4v)' ;;
     mov-*) pat='*.(#i)(mov|qt|m4v|mp4)' ;;
     m4v-*) pat='*.(#i)(m4v|mp4)' ;;
